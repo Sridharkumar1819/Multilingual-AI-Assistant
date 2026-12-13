@@ -1,4 +1,4 @@
-# Multilingual AI Assistant V3
+# Multilingual AI Assistant
 
 A FastAPI web application for translating, summarizing and explaining text, documents and speech.
 
