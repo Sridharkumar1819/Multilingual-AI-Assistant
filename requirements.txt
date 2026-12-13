@@ -15,5 +15,7 @@ faster-whisper
 gTTS
 imageio-ffmpeg
 langdetect
-audioop-lts; python_version >= "3.13"
-regex>=2024.11.6python-dotenv>=1.0.0
+audioop-lts;
+python_version >= "3.13"
+regex>=2024.11.6
+python-dotenv>=1.0.0
