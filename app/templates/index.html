@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Multilingual AI Assistant</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="container">
+  <header>
+    <h1>Multilingual AI Assistant</h1>
+    <p class="subtitle">Translate, summarize and explain text, voice and documents.</p>
+  </header>
+
+  <section class="card">
+    <div class="grid">
+      <label>Operation
+        <select id="operation">
+          <option value="translate">Translation</option>
+          <option value="summarize">Summarization</option>
+          <option value="explain">Explanation</option>
+        </select>
+      </label>
+
+      <label>Input Type
+        <select id="inputType" onchange="changeInput()">
+          <option value="text">Text</option>
+          <option value="live_voice">Live Voice</option>
+          <option value="document">Document / Audio File</option>
+        </select>
+      </label>
+
+      <label>Target Language
+        <select id="targetLanguage">
+          <option>English</option><option>Hindi</option><option>Telugu</option>
+          <option>Tamil</option><option>Kannada</option><option>Malayalam</option>
+          <option>Bengali</option><option>Spanish</option><option>French</option><option>German</option>
+        </select>
+      </label>
+
+      <label>Output Format
+        <select id="outputType">
+          <option value="text">Text</option>
+          <option value="voice">Voice</option>
+          <option value="document">Document (DOCX)</option>
+        </select>
+      </label>
+    </div>
+
+    <div id="textInputArea">
+      <textarea id="inputText" placeholder="Enter text here..."></textarea>
+    </div>
+
+    <div id="fileArea" hidden>
+      <input id="fileInput" type="file">
+      <small id="fileHelp">PDF, DOCX, TXT, MD, CSV or audio: WAV, MP3, M4A, AAC, OGG, WebM</small>
+    </div>
+
+    <div id="liveArea" hidden>
+      <div class="voice-panel">
+        <div class="voice-main">
+          <button id="recordBtn" onclick="toggleRecording()">🎙 Start Live Voice</button>
+          <span id="recordState">Microphone is off</span>
+        </div>
+        <div class="meter-wrap">
+          <div id="levelBar"></div>
+        </div>
+        <div id="recordTime">00:00</div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="processBtn" onclick="processInput()">Process</button>
+      <button class="secondary" onclick="clearAll()">Clear</button>
+    </div>
+    <p id="detected"></p>
+    <p id="status"></p>
+  </section>
+
+  <section class="card result-card">
+    <h2>Result</h2>
+    <textarea id="result" readonly placeholder="Your result will appear here..."></textarea>
+    <div class="actions result-actions">
+      <button id="downloadDoc" hidden onclick="downloadDocument()">⬇ Download Document</button>
+      <audio id="audio" controls hidden></audio>
+    </div>
+  </section>
+</main>
+
+<script>
+let ws=null, audioCtx=null, processor=null, source=null, stream=null, analyser=null;
+let recording=false, startedAt=0, timerId=null;
+const $=id=>document.getElementById(id);
+
+function changeInput(){
+  const t=$("inputType").value;
+  $("textInputArea").hidden = t === "document";
+  $("fileArea").hidden = t !== "document";
+  $("liveArea").hidden = t !== "live_voice";
+  $("fileInput").accept = ".pdf,.docx,.txt,.md,.csv,.wav,.mp3,.m4a,.aac,.ogg,.webm";
+  if(t === "document") $("status").textContent="Upload a document or audio file.";
+  else if(t === "live_voice") $("status").textContent="Press Start Live Voice and speak clearly.";
+  else $("status").textContent="";
+}
+
+function clearAll(){
+  if(recording) stopLive();
+  $("inputText").value="";
+  $("result").value="";
+  $("status").textContent="";
+  $("detected").textContent="";
+  $("audio").hidden=true;
+  $("audio").removeAttribute("src");
+  $("downloadDoc").hidden=true;
+  $("fileInput").value="";
+  $("recordTime").textContent="00:00";
+  $("levelBar").style.width="0%";
+}
+
+function setInput(text){
+  if(text) $("inputText").value=text;
+}
+
+async function toggleRecording(){
+  if(recording) stopLive(); else await startLive();
+}
+
+async function startLive(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({
+      audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}
+    });
+
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    await audioCtx.resume();
+    source=audioCtx.createMediaStreamSource(stream);
+    analyser=audioCtx.createAnalyser();
+    analyser.fftSize=256;
+    source.connect(analyser);
+
+    processor=audioCtx.createScriptProcessor(4096,1,1);
+    const silentGain=audioCtx.createGain();
+    silentGain.gain.value=0;
+    processor.connect(silentGain);
+    silentGain.connect(audioCtx.destination);
+
+    ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/live-voice`);
+
+    ws.onopen=()=>{
+      ws.send(JSON.stringify({
+        action:'start',
+        sample_rate:audioCtx.sampleRate,
+        operation:$('operation').value,
+        target_language:$('targetLanguage').value,
+        output_type:$('outputType').value
+      }));
+    };
+
+    ws.onmessage=e=>{
+      const d=JSON.parse(e.data);
+
+      if(d.type==='recording_started'){
+        recording=true;
+        startedAt=Date.now();
+        startTimer();
+        $("recordBtn").textContent='⏹ Stop & Process';
+        $("recordState").textContent='🔴 Recording microphone audio...';
+        $("status").textContent='Recording is active. Speak clearly. Press Stop & Process when finished.';
+        $("processBtn").disabled=true;
+        drawLevel();
+      }
+
+      if(d.type==='audio_received'){
+        $("recordState").textContent=`🔴 Recording • ${d.seconds}s audio received`;
+      }
+
+      if(d.type==='processing'){
+        $("recordState").textContent='⏳ Voice captured. Processing...';
+        $("status").textContent=d.message;
+      }
+
+      if(d.type==='completed'){
+        recording=false;
+        stopAudioHardware();
+        setInput(d.input_text);
+        $("detected").textContent=`Detected language(s): ${d.detected_language}`;
+        $("result").value=d.result||'';
+        $("status").textContent='Live voice completed: transcribed → understood → processed → converted.';
+        if(d.audio_url){$("audio").src=d.audio_url;$("audio").hidden=false;}
+        if(d.document_url){$("downloadDoc").dataset.url=d.document_url;$("downloadDoc").hidden=false;}
+        $("recordBtn").textContent='🎙 Start Live Voice';
+        $("recordState").textContent='Microphone is off';
+        $("processBtn").disabled=false;
+        stopTimer();
+      }
+
+      if(d.type==='error'){
+        $("status").textContent=d.message;
+        $("processBtn").disabled=false;
+        stopAudioHardware();
+        $("recordState").textContent='Microphone is off';
+        stopTimer();
+      }
+    };
+
+    ws.onerror=()=>{
+      $("status").textContent='Live voice connection failed. Check the terminal/server log.';
+    };
+
+    processor.onaudioprocess=e=>{
+      if(!recording || !ws || ws.readyState!==WebSocket.OPEN) return;
+      const input=e.inputBuffer.getChannelData(0);
+      const pcm=new Int16Array(input.length);
+      for(let i=0;i<input.length;i++){
+        const sample=Math.max(-1,Math.min(1,input[i]));
+        pcm[i]=sample<0 ? sample*32768 : sample*32767;
+      }
+      ws.send(pcm.buffer);
+    };
+
+    source.connect(processor);
+
+  }catch(err){
+    $("status").textContent='Microphone error: '+err.message;
+    stopAudioHardware();
+  }
+}
+
+function stopLive(){
+  if(!ws || ws.readyState!==WebSocket.OPEN){
+    stopAudioHardware();
+    return;
+  }
+  recording=false;
+  stopCaptureHardware();
+  $("recordBtn").disabled=true;
+  $("recordState").textContent='⏳ Stopping recording...';
+  $("status").textContent='Finishing voice capture and processing your request...';
+  ws.send(JSON.stringify({action:'stop'}));
+  stopTimer();
+}
+
+function stopCaptureHardware(){
+  if(processor){processor.disconnect();processor.onaudioprocess=null;processor=null;}
+  if(source){source.disconnect();source=null;}
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+  if(audioCtx){audioCtx.close();audioCtx=null;}
+  analyser=null;
+  $("levelBar").style.width='0%';
+}
+
+function stopAudioHardware(){
+  stopCaptureHardware();
+  if(ws && ws.readyState!==WebSocket.CLOSED){try{ws.close();}catch(e){}}
+  ws=null;
+  recording=false;
+  $("recordBtn").disabled=false;
+  $("recordBtn").textContent='🎙 Start Live Voice';
+}
+
+function startTimer(){
+  stopTimer();
+  timerId=setInterval(()=>{
+    const seconds=Math.floor((Date.now()-startedAt)/1000);
+    const m=String(Math.floor(seconds/60)).padStart(2,'0');
+    const s=String(seconds%60).padStart(2,'0');
+    $("recordTime").textContent=`${m}:${s}`;
+  },250);
+}
+function stopTimer(){if(timerId){clearInterval(timerId);timerId=null;}}
+
+function drawLevel(){
+  if(!recording || !analyser) return;
+  const data=new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteTimeDomainData(data);
+  let sum=0;
+  for(const v of data){const x=(v-128)/128;sum+=x*x;}
+  const rms=Math.sqrt(sum/data.length);
+  $("levelBar").style.width=Math.min(100,Math.max(3,rms*500))+'%';
+  requestAnimationFrame(drawLevel);
+}
+
+async function processInput(){
+  if(recording){ stopLive(); return; }
+
+  const type=$("inputType").value;
+  const form=new FormData();
+  form.append('operation',$('operation').value);
+  form.append('input_type',type);
+  form.append('input_text',$('inputText').value);
+  form.append('target_language',$('targetLanguage').value);
+  form.append('output_type',$('outputType').value);
+
+  const file=$('fileInput').files[0];
+  if(type==='document'){
+    if(!file){$('status').textContent='Select a document or audio file first.';return;}
+    form.append('file',file);
+  }
+  if(type==='text' && !$('inputText').value.trim()){$('status').textContent='Enter some text first.';return;}
+
+  $('processBtn').disabled=true;
+  $('status').textContent='Processing... The first request can take longer while AI models load.';
+  $('audio').hidden=true;
+  $('downloadDoc').hidden=true;
+
+  try{
+    const r=await fetch('/api/process',{method:'POST',body:form});
+    const d=await r.json();
+    if(!r.ok) throw Error(d.error||'Processing failed');
+    setInput(d.input_text);
+    $('detected').textContent=`Detected language(s): ${d.detected_language}`;
+    $('result').value=d.result||'';
+    $('status').textContent='Completed successfully.';
+    if(d.audio_url){$('audio').src=d.audio_url;$('audio').hidden=false;}
+    if(d.document_url){$('downloadDoc').dataset.url=d.document_url;$('downloadDoc').hidden=false;}
+  }catch(e){$('status').textContent=e.message;}
+  finally{$('processBtn').disabled=false;}
+}
+
+function downloadDocument(){
+  const url=$('downloadDoc').dataset.url;
+  if(url) window.location.href=url;
+}
+
+changeInput();
+</script>
+</body>
+</html>
